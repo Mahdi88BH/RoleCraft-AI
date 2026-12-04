@@ -1,0 +1,14 @@
+# Pinned versions verified against PyPI with `pip index versions`.
+# They are also installed together in a clean temp venv during verification.
+fastapi==0.165.1                 # verified: yes
+uvicorn[standard]==0.55.0        # verified: yes
+python-multipart==0.0.34         # verified: yes
+pydantic==2.14.4                 # verified: yes
+python-dotenv==1.2.4             # verified: yes
+psycopg2-binary==2.9.13          # verified: yes
+pypdf==7.2.0                     # verified: yes
+langchain==1.5.2                 # verified: yes
+langchain-core==1.9.0            # verified: yes
+langgraph==1.2.25                # verified: yes
+langchain-groq==1.2.1            # verified: yes
+langchain-google-genai==4.5.4    # verified: yes

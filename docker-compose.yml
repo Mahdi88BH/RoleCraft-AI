@@ -1,0 +1,41 @@
+services:
+  postgres_db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: cvuser
+      POSTGRES_PASSWORD: cvpassword
+      POSTGRES_DB: cvdb
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cvuser -d cvdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  cv_service:
+    build: ./cv_service
+    ports:
+      - "8000:8000"
+    environment:
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY}
+      - DATABASE_URL=postgresql://cvuser:cvpassword@postgres_db:5432/cvdb
+    depends_on:
+      postgres_db:
+        condition: service_healthy
+
+  streamlit_ui:
+    build: ./streamlit_ui
+    ports:
+      - "8501:8501"
+    environment:
+      - CV_SERVICE_URL=http://cv_service:8000
+    depends_on:
+      - cv_service
+
+volumes:
+  postgres_data:
