@@ -1,6 +1,7 @@
 services:
   postgres_db:
     image: postgres:15-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: cvuser
       POSTGRES_PASSWORD: cvpassword
@@ -18,24 +19,35 @@ services:
 
   cv_service:
     build: ./cv_service
+    restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
       - GROQ_API_KEY=${GROQ_API_KEY}
-      - GOOGLE_API_KEY=${GOOGLE_API_KEY}
+      - GROQ_MODEL_EXTRACT=${GROQ_MODEL_EXTRACT:-}
+      - GROQ_MODEL_REWRITE=${GROQ_MODEL_REWRITE:-}
+      - GROQ_TIMEOUT=${GROQ_TIMEOUT:-60}
+      - OCR_LANGS=${OCR_LANGS:-eng+fra}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - MAX_REWRITE_LOOPS=${MAX_REWRITE_LOOPS:-2}
       - DATABASE_URL=postgresql://cvuser:cvpassword@postgres_db:5432/cvdb
+      - DB_INIT_RETRIES=${DB_INIT_RETRIES:-15}
+      - DB_INIT_DELAY=${DB_INIT_DELAY:-2}
     depends_on:
       postgres_db:
         condition: service_healthy
 
   streamlit_ui:
     build: ./streamlit_ui
+    restart: unless-stopped
     ports:
       - "8501:8501"
     environment:
       - CV_SERVICE_URL=http://cv_service:8000
+      - CV_REQUEST_TIMEOUT=${CV_REQUEST_TIMEOUT:-600}
     depends_on:
-      - cv_service
+      cv_service:
+        condition: service_healthy
 
 volumes:
   postgres_data:

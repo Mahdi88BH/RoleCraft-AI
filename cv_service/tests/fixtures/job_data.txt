@@ -1,0 +1,5 @@
+Data Analyst
+
+We are hiring a data analyst with SQL, Python, Pandas and Tableau skills.
+You will build dashboards, automate ETL checks, and explain insights to stakeholders.
+Experience with Power BI and Excel is nice to have. Strong communication required.

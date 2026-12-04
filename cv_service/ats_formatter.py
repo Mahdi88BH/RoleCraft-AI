@@ -1,13 +1,14 @@
-"""ATS-safe formatting helpers.
+"""ATS-safe text helpers.
 
-The LLM is asked to follow the ATS rules directly, but these deterministic
-helpers guarantee a clean result even if the model returns messy markdown.
+The final text is rendered deterministically from verified structured data.
+The sanitizer remains available for callers that still receive raw model text.
 """
 
 from __future__ import annotations
 
 import re
 
+from renderer import render_ats_text
 from state import CVData
 
 REQUIRED_HEADINGS = (
@@ -21,7 +22,7 @@ ALL_HEADINGS = REQUIRED_HEADINGS + ("Certifications",)
 
 
 def sanitize_ats_output(text: str) -> str:
-    """Normalise model output into plain, ATS-friendly text."""
+    """Normalise arbitrary model output into plain, ATS-friendly text."""
     if not text:
         return ""
 
@@ -34,20 +35,14 @@ def sanitize_ats_output(text: str) -> str:
         line = raw_line.rstrip()
         stripped = line.strip()
 
-        # Drop markdown table rows and horizontal rules.
         if stripped.startswith("|") or stripped.count("|") >= 2:
             continue
         if re.fullmatch(r"[-=_]{3,}", stripped):
             continue
 
-        # Flatten markdown links to their visible text.
         line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)
-
-        # Remove heading hashes and emphasis markers.
         line = re.sub(r"^#{1,6}\s*", "", line)
         line = line.replace("**", "").replace("__", "")
-
-        # Normalise bullets to the ATS-friendly bullet character.
         line = re.sub(r"^\s*[*\-–—]\s+", "• ", line)
         cleaned_lines.append(line)
 
@@ -58,69 +53,11 @@ def sanitize_ats_output(text: str) -> str:
 
 def render_structured_cv(cv: CVData) -> str:
     """Deterministically render structured CV data as ATS plain text."""
-    lines: list[str] = []
-
-    if cv.name:
-        lines.append(cv.name)
-    contact = " | ".join(
-        part for part in (cv.email, cv.phone, cv.location) if part
-    )
-    if contact:
-        lines.append(contact)
-
-    lines.extend(["", "Professional Summary", cv.summary or "Not provided."])
-
-    lines.extend(["", "Work Experience"])
-    if cv.work_experience:
-        for job in cv.work_experience:
-            header = " — ".join(
-                part for part in (job.title, job.company) if part
-            )
-            if job.dates:
-                header = f"{header} ({job.dates})" if header else job.dates
-            if header:
-                lines.append(header)
-            for bullet in job.bullet_points:
-                lines.append(f"• {bullet}")
-            lines.append("")
-    else:
-        lines.append("Not provided.")
-
-    lines.extend(["", "Education"])
-    if cv.education:
-        for education in cv.education:
-            header = " — ".join(
-                part
-                for part in (education.degree, education.institution)
-                if part
-            )
-            if education.dates:
-                header = (
-                    f"{header} ({education.dates})" if header else education.dates
-                )
-            if header:
-                lines.append(header)
-            if education.details:
-                lines.append(education.details)
-            lines.append("")
-    else:
-        lines.append("Not provided.")
-
-    lines.extend(["", "Skills"])
-    lines.append(", ".join(cv.skills) if cv.skills else "Not provided.")
-
-    lines.extend(["", "Certifications"])
-    if cv.certifications:
-        for certification in cv.certifications:
-            lines.append(f"• {certification}")
-    else:
-        lines.append("Not provided.")
-
-    return sanitize_ats_output("\n".join(lines))
+    return render_ats_text(cv)
 
 
 def ensure_ats_output(text: str, cv: CVData) -> str:
-    """Validate model output and fall back to the deterministic renderer."""
+    """Backward-compatible guard that falls back to deterministic rendering."""
     cleaned = sanitize_ats_output(text)
     lowered = cleaned.lower()
     missing = [

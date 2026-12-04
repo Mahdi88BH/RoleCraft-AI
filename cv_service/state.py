@@ -58,11 +58,29 @@ def _as_dict_list(value: Any) -> list[dict[str, Any]]:
     """Coerce a single object or None into a list of objects."""
     if value is None:
         return []
+    if isinstance(value, BaseModel):
+        return [value.model_dump()]
     if isinstance(value, dict):
         return [value]
     if isinstance(value, (list, tuple)):
-        return [item for item in value if isinstance(item, dict)]
+        items: list[dict[str, Any]] = []
+        for item in value:
+            if isinstance(item, BaseModel):
+                items.append(item.model_dump())
+            elif isinstance(item, dict):
+                items.append(item)
+        return items
     return []
+
+
+def _as_mapping(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        str(key): str(item)
+        for key, item in value.items()
+        if str(key).strip() and str(item).strip()
+    }
 
 
 class WorkExperience(BaseModel):
@@ -102,6 +120,42 @@ class EducationItem(BaseModel):
         return str(value)
 
 
+class Project(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = ""
+    description: str = ""
+    bullet_points: list[str] = Field(default_factory=list)
+    links: list[str] = Field(default_factory=list)
+
+    @field_validator("name", "description", mode="before")
+    @classmethod
+    def _strings(cls, value: Any) -> str:
+        return "" if value is None else str(value)
+
+    @field_validator("bullet_points", mode="before")
+    @classmethod
+    def _bullets(cls, value: Any) -> list[str]:
+        return _as_bullet_list(value)
+
+    @field_validator("links", mode="before")
+    @classmethod
+    def _links(cls, value: Any) -> list[str]:
+        return _as_str_list(value)
+
+
+class LanguageItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    language: str = ""
+    proficiency: str = ""
+
+    @field_validator("language", "proficiency", mode="before")
+    @classmethod
+    def _strings(cls, value: Any) -> str:
+        return "" if value is None else str(value)
+
+
 class CVData(BaseModel):
     """Structured representation of a CV, validated after every LLM call."""
 
@@ -111,13 +165,19 @@ class CVData(BaseModel):
     email: str = ""
     phone: str = ""
     location: str = ""
+    linkedin: str = ""
+    links: list[str] = Field(default_factory=list)
     summary: str = ""
     work_experience: list[WorkExperience] = Field(default_factory=list)
     education: list[EducationItem] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
     certifications: list[str] = Field(default_factory=list)
+    projects: list[Project] = Field(default_factory=list)
+    languages: list[LanguageItem] = Field(default_factory=list)
 
-    @field_validator("name", "email", "phone", "location", "summary", mode="before")
+    @field_validator(
+        "name", "email", "phone", "location", "linkedin", "summary", mode="before"
+    )
     @classmethod
     def _strings(cls, value: Any) -> str:
         return "" if value is None else str(value)
@@ -132,7 +192,17 @@ class CVData(BaseModel):
     def _education(cls, value: Any) -> list[dict[str, Any]]:
         return _as_dict_list(value)
 
-    @field_validator("skills", "certifications", mode="before")
+    @field_validator("projects", mode="before")
+    @classmethod
+    def _projects(cls, value: Any) -> list[dict[str, Any]]:
+        return _as_dict_list(value)
+
+    @field_validator("languages", mode="before")
+    @classmethod
+    def _languages(cls, value: Any) -> list[dict[str, Any]]:
+        return _as_dict_list(value)
+
+    @field_validator("skills", "certifications", "links", mode="before")
     @classmethod
     def _lists(cls, value: Any) -> list[str]:
         return _as_str_list(value)
@@ -146,10 +216,13 @@ class JobAnalysis(BaseModel):
     key_requirements: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
     must_have_skills: list[str] = Field(default_factory=list)
+    nice_to_have: list[str] = Field(default_factory=list)
     responsibilities: list[str] = Field(default_factory=list)
     seniority: str = ""
+    job_title: str = ""
+    industry: str = ""
 
-    @field_validator("seniority", mode="before")
+    @field_validator("seniority", "job_title", "industry", mode="before")
     @classmethod
     def _string(cls, value: Any) -> str:
         return "" if value is None else str(value)
@@ -158,6 +231,7 @@ class JobAnalysis(BaseModel):
         "key_requirements",
         "keywords",
         "must_have_skills",
+        "nice_to_have",
         "responsibilities",
         mode="before",
     )
@@ -166,17 +240,106 @@ class JobAnalysis(BaseModel):
         return _as_str_list(value)
 
 
-class CVState(TypedDict, total=False):
-    """State carried through the LangGraph nodes."""
+class MatchPlan(BaseModel):
+    """Deterministic keyword match plan for a CV/JD pair."""
 
+    model_config = ConfigDict(extra="ignore")
+
+    keywords_to_emphasise: list[str] = Field(default_factory=list)
+    supported_keywords: list[str] = Field(default_factory=list)
+    unsupported_keywords: list[str] = Field(default_factory=list)
+    evidence_map: dict[str, str] = Field(default_factory=dict)
+    present_keywords: list[str] = Field(default_factory=list)
+    match_score_before: int = 0
+
+    @field_validator(
+        "keywords_to_emphasise",
+        "supported_keywords",
+        "unsupported_keywords",
+        "present_keywords",
+        mode="before",
+    )
+    @classmethod
+    def _lists(cls, value: Any) -> list[str]:
+        return _as_str_list(value)
+
+    @field_validator("evidence_map", mode="before")
+    @classmethod
+    def _evidence(cls, value: Any) -> dict[str, str]:
+        return _as_mapping(value)
+
+
+class SummaryRewrite(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    summary: str = ""
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _string(cls, value: Any) -> str:
+        return "" if value is None else str(value)
+
+
+class BulletsRewrite(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    bullet_points: list[str] = Field(default_factory=list)
+
+    @field_validator("bullet_points", mode="before")
+    @classmethod
+    def _bullets(cls, value: Any) -> list[str]:
+        return _as_bullet_list(value)
+
+
+class SkillsRewrite(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    skills: list[str] = Field(default_factory=list)
+
+    @field_validator("skills", mode="before")
+    @classmethod
+    def _skills(cls, value: Any) -> list[str]:
+        return _as_str_list(value)
+
+
+class CVState(TypedDict, total=False):
+    """State carried through the LangGraph workflow."""
+
+    # Input
     pdf_bytes: bytes
     original_filename: str
-    raw_cv_text: str
-    structured_cv: dict[str, Any]
     job_description: str
+    output_language: str
+
+    # Extraction and parsing
+    raw_cv_text: str
+    extraction_method: str
+    structured_cv: dict[str, Any]
+
+    # Job analysis and matching
     job_analysis: dict[str, Any]
-    rebuilt_cv: str
+    match_plan: dict[str, Any]
+    match_score_before: int
+    match_score_after: int
+
+    # Rewriting and verification
+    rebuilt_cv: dict[str, Any]
+    best_cv: dict[str, Any]
+    best_score: int
+    best_change_fraction: float
+    best_issue_count: int
+    best_rank: tuple[Any, ...]
+    rewrite_feedback: list[str]
+    rewrite_loop: int
+    verification_issues: list[str]
+    changes_summary: list[str]
+    keywords_added: list[str]
+    keywords_missing_unsupported: list[str]
+
+    # Render output
     ats_output: str
+    original_ats_output: str
+    output_pdf_bytes: bytes
+    output_docx_bytes: bytes
+
+    # Persistence / response
     session_id: int | None
     status: str
     error: str | None
