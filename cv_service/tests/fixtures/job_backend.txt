@@ -1,0 +1,6 @@
+Senior Backend Engineer
+
+We need a backend engineer with strong Python, FastAPI and PostgreSQL experience.
+You will build REST APIs, improve reliability, and work with Docker and Kubernetes.
+Experience with CI/CD and cloud infrastructure is required. Nice to have: GraphQL.
+Lead code reviews and mentor engineers.

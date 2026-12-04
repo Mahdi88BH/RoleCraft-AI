@@ -23,22 +23,53 @@ DATABASE_URL = os.getenv(
 
 CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS cv_sessions (
-    id                SERIAL PRIMARY KEY,
-    created_at        TIMESTAMP DEFAULT NOW(),
-    original_filename TEXT,
-    raw_cv_text       TEXT,
-    job_description   TEXT,
-    structured_cv     JSONB,
-    job_analysis      JSONB,
-    rebuilt_cv        TEXT,
-    ats_output        TEXT,
-    status            TEXT
+    id                  SERIAL PRIMARY KEY,
+    created_at          TIMESTAMP DEFAULT NOW(),
+    original_filename   TEXT,
+    raw_cv_text         TEXT,
+    job_description     TEXT,
+    structured_cv       JSONB,
+    job_analysis        JSONB,
+    rebuilt_cv          TEXT,
+    ats_output          TEXT,
+    status              TEXT,
+    match_score_before  INTEGER,
+    match_score_after   INTEGER,
+    changes_summary     JSONB,
+    warnings            JSONB,
+    pdf_bytes           BYTEA
 );
+"""
+
+MIGRATION_SQL = """
+ALTER TABLE cv_sessions
+    ADD COLUMN IF NOT EXISTS match_score_before INTEGER,
+    ADD COLUMN IF NOT EXISTS match_score_after INTEGER,
+    ADD COLUMN IF NOT EXISTS changes_summary JSONB,
+    ADD COLUMN IF NOT EXISTS warnings JSONB,
+    ADD COLUMN IF NOT EXISTS pdf_bytes BYTEA;
 """
 
 CREATE_INDEX_SQL = """
 CREATE INDEX IF NOT EXISTS idx_cv_sessions_created_at
     ON cv_sessions (created_at DESC);
+"""
+
+SESSION_COLUMNS = """
+    id,
+    created_at,
+    original_filename,
+    raw_cv_text,
+    job_description,
+    structured_cv,
+    job_analysis,
+    rebuilt_cv,
+    ats_output,
+    status,
+    match_score_before,
+    match_score_after,
+    changes_summary,
+    warnings
 """
 
 
@@ -47,16 +78,33 @@ def get_connection() -> psycopg2.extensions.connection:
     return psycopg2.connect(DATABASE_URL, connect_timeout=5)
 
 
-def init_db(retries: int = 15, delay: float = 2.0) -> None:
-    """Create the schema, retrying while PostgreSQL starts up."""
+def _init_retries() -> tuple[int, float]:
+    try:
+        retries = max(1, int(os.getenv("DB_INIT_RETRIES", "15")))
+    except ValueError:
+        retries = 15
+    try:
+        delay = max(0.0, float(os.getenv("DB_INIT_DELAY", "2.0")))
+    except ValueError:
+        delay = 2.0
+    return retries, delay
+
+
+def init_db(retries: int | None = None, delay: float | None = None) -> None:
+    """Create the schema and migrate existing volumes, retrying on startup."""
+    env_retries, env_delay = _init_retries()
+    attempts = env_retries if retries is None else retries
+    pause = env_delay if delay is None else delay
     last_exc: Exception | None = None
-    for attempt in range(1, retries + 1):
+
+    for attempt in range(1, attempts + 1):
         try:
             conn = get_connection()
             try:
                 with conn:
                     with conn.cursor() as cursor:
                         cursor.execute(CREATE_TABLE_SQL)
+                        cursor.execute(MIGRATION_SQL)
                         cursor.execute(CREATE_INDEX_SQL)
                 logger.info("Database schema is ready.")
                 return
@@ -67,12 +115,13 @@ def init_db(retries: int = 15, delay: float = 2.0) -> None:
             logger.warning(
                 "Database not ready (attempt %d/%d): %s",
                 attempt,
-                retries,
+                attempts,
                 exc,
             )
-            time.sleep(delay)
+            if attempt < attempts:
+                time.sleep(pause)
     raise RuntimeError(
-        f"Could not initialise the database after {retries} attempts."
+        f"Could not initialise the database after {attempts} attempts."
     ) from last_exc
 
 
@@ -102,6 +151,11 @@ def insert_session(
     rebuilt_cv: str,
     ats_output: str,
     status: str,
+    match_score_before: int | None = None,
+    match_score_after: int | None = None,
+    changes_summary: list[str] | None = None,
+    warnings: list[str] | None = None,
+    pdf_bytes: bytes | None = None,
 ) -> int:
     """Insert a completed or failed session and return its ID."""
     sql = """
@@ -113,9 +167,14 @@ def insert_session(
             job_analysis,
             rebuilt_cv,
             ats_output,
-            status
+            status,
+            match_score_before,
+            match_score_after,
+            changes_summary,
+            warnings,
+            pdf_bytes
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id;
     """
     values = (
@@ -127,6 +186,11 @@ def insert_session(
         rebuilt_cv,
         ats_output,
         status,
+        match_score_before,
+        match_score_after,
+        Json(changes_summary or []),
+        Json(warnings or []),
+        pdf_bytes,
     )
 
     conn = get_connection()
@@ -157,7 +221,8 @@ def _serialise_row(row: dict[str, Any]) -> dict[str, Any]:
 def list_sessions(limit: int = 20) -> list[dict[str, Any]]:
     """Return recent sessions for the Streamlit sidebar."""
     sql = """
-        SELECT id, created_at, original_filename, status
+        SELECT id, created_at, original_filename, status,
+               match_score_before, match_score_after
         FROM cv_sessions
         ORDER BY created_at DESC, id DESC
         LIMIT %s;
@@ -173,13 +238,35 @@ def list_sessions(limit: int = 20) -> list[dict[str, Any]]:
 
 
 def get_session(session_id: int) -> dict[str, Any] | None:
-    """Return a single session, including its generated ATS output."""
-    sql = "SELECT * FROM cv_sessions WHERE id = %s;"
+    """Return one session, excluding the binary PDF blob."""
+    sql = f"SELECT {SESSION_COLUMNS} FROM cv_sessions WHERE id = %s;"
     conn = get_connection()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute(sql, (session_id,))
             row = cursor.fetchone()
         return _serialise_row(dict(row)) if row else None
+    finally:
+        conn.close()
+
+
+def get_session_document(session_id: int) -> dict[str, Any] | None:
+    """Return the raw PDF/document fields for download endpoints."""
+    sql = """
+        SELECT original_filename, ats_output, rebuilt_cv, pdf_bytes
+        FROM cv_sessions
+        WHERE id = %s;
+    """
+    conn = get_connection()
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(sql, (session_id,))
+            row = cursor.fetchone()
+        if not row:
+            return None
+        data = dict(row)
+        if data.get("pdf_bytes") is not None:
+            data["pdf_bytes"] = bytes(data["pdf_bytes"])
+        return data
     finally:
         conn.close()
